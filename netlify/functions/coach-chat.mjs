@@ -1,4 +1,6 @@
 // Netlify Function – KI-Coach Chat via Claude (Anthropic)
+import { claudeText } from './lib/claudeText.mjs';
+
 export default async (req) => {
   if (req.method !== 'POST') {
     return new Response('Method not allowed', { status: 405 });
@@ -111,10 +113,10 @@ ${trainingDays.slice(-7).map(t =>
       headers: {
         'Content-Type':      'application/json',
         'x-api-key':         apiKey,
-        'anthropic-version': '2023-06-01',
+        'anthropic-version': '2023-06-01', 'anthropic-beta': 'server-side-fallback-2026-07-01',
       },
       body: JSON.stringify({
-        model:      'claude-sonnet-4-5',
+        model:      'claude-sonnet-5-5', thinking: { type: 'between_tools' }, fallbacks: 'default',
         max_tokens: 1024,
         system:     systemPrompt,
         messages:   messages, // Gesamter Chatverlauf
@@ -127,7 +129,7 @@ ${trainingDays.slice(-7).map(t =>
     }
 
     const data  = await res.json();
-    const reply = data.content?.[0]?.text || '';
+    const reply = claudeText(data) || '';
 
     return Response.json({ reply });
 

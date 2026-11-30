@@ -14,6 +14,8 @@
  * }
  * → { kfaEstimateLow, kfaEstimateHigh, trend, trendLabel, observations, summary }
  */
+import { claudeText } from './lib/claudeText.mjs';
+
 export default async (req) => {
   if (req.method !== 'POST') return Response.json({ error: 'Method not allowed' }, { status: 405 });
 
@@ -83,10 +85,10 @@ Antworte NUR mit diesem JSON (kein Markdown):
       headers: {
         'Content-Type': 'application/json',
         'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01',
+        'anthropic-version': '2023-06-01', 'anthropic-beta': 'server-side-fallback-2026-07-01',
       },
       body: JSON.stringify({
-        model: 'claude-sonnet-4-5',
+        model: 'claude-sonnet-5-5', thinking: { type: 'between_tools' }, fallbacks: 'default',
         max_tokens: 1024,
         messages: [{ role: 'user', content }],
       }),
@@ -98,7 +100,7 @@ Antworte NUR mit diesem JSON (kein Markdown):
     }
 
     const data = await res.json();
-    const raw = data.content?.[0]?.text || '';
+    const raw = claudeText(data) || '';
     const cleaned = raw.replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
     const match = cleaned.match(/\{[\s\S]*\}/);
     if (!match) throw new Error('KI hat kein gültiges JSON zurückgegeben. Antwort: ' + raw.slice(0, 200));

@@ -12,6 +12,7 @@
 // sync-body.mjs — das ist der Admin-Account selbst, RLS greift also ganz
 // normal über auth.uid() = user_id, keine neue Policy nötig.
 
+import { claudeText } from './claudeText.mjs';
 import { repairJSON } from './repairJSON.mjs'
 import { summarizeSleepDay } from './nutritionSleepJoin.mjs'
 
@@ -335,9 +336,9 @@ export async function runNutritionAdvisor(supabase, apiKey) {
 
   const claudeResponse = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
+    headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'anthropic-beta': 'server-side-fallback-2026-07-01' },
     body: JSON.stringify({
-      model: 'claude-sonnet-4-5', max_tokens: 3072,
+      model: 'claude-sonnet-5-5', thinking: { type: 'between_tools' }, fallbacks: 'default', max_tokens: 3072,
       messages: [{ role: 'user', content: prompt }],
     }),
   })
@@ -348,7 +349,7 @@ export async function runNutritionAdvisor(supabase, apiKey) {
   }
 
   const responseData = await claudeResponse.json()
-  const raw = (responseData.content?.[0]?.text || '').trim()
+  const raw = (claudeText(responseData) || '').trim()
   if (!raw) throw new Error('Leere Antwort von Claude.')
 
   const parsed = repairJSON(raw)

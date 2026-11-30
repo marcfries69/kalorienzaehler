@@ -9,6 +9,7 @@
 // Ist der Access-Token abgelaufen, wird Whoop für diesen Lauf einfach
 // übersprungen statt zu riskieren, die Kette zu brechen.
 
+import { claudeText } from './lib/claudeText.mjs';
 import { createClient } from '@supabase/supabase-js'
 import { buildDayPairs, computeCorrelations } from './lib/nutritionSleepJoin.mjs'
 import { repairJSON } from './lib/repairJSON.mjs'
@@ -127,16 +128,16 @@ JSON-Format (STRIKT, NUR valides JSON, keine Markdown-Fences):
 
       const claudeResponse = await fetch('https://api.anthropic.com/v1/messages', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
+        headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'anthropic-beta': 'server-side-fallback-2026-07-01' },
         body: JSON.stringify({
-          model: 'claude-sonnet-4-5', max_tokens: 2048,
+          model: 'claude-sonnet-5-5', thinking: { type: 'between_tools' }, fallbacks: 'default', max_tokens: 2048,
           messages: [{ role: 'user', content: prompt }],
         }),
       })
 
       if (claudeResponse.ok) {
         const data = await claudeResponse.json()
-        const raw = (data.content?.[0]?.text || '').trim()
+        const raw = (claudeText(data) || '').trim()
         const parsed = repairJSON(raw)
         if (parsed) {
           aiSummary = parsed.zusammenfassung || null
