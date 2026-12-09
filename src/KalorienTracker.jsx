@@ -1324,10 +1324,20 @@ const KalorienTracker = () => {
     }
   };
 
+  // Nicht nur beim Start: sobald unbewertete Lebensmittel auftauchen (z. B. per Sync von
+  // einem Gerät mit älterem App-Stand oder ein von der KI ausgelassener Bestandteil),
+  // kurz verzögert nachbewerten – damit der Tagesindex nicht bis zum nächsten Öffnen fehlt.
   useEffect(() => {
-    if (!loadingInitial) runSiboBackfill();
+    if (loadingInitial) return;
+    const startKey = siboWindowStartKey();
+    const hasUnscored = Object.entries(history).some(([date, meals]) =>
+      date >= startKey && Array.isArray(meals) &&
+      meals.filter(isRealMeal).some(m => siboItemsOfMeal(m).some(it => it.name && !(it.siboScore >= 1))));
+    if (!hasUnscored) return;
+    const t = setTimeout(runSiboBackfill, 3000);
+    return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadingInitial]);
+  }, [loadingInitial, history]);
 
   // ── SIBO: KI-Analyse der letzten 30 Tage ──────────────────────────────────────
   const [siboAnalysis, setSiboAnalysis] = useState(() => {
@@ -3168,6 +3178,7 @@ ${trainingDays.filter(d => {
                       >
                         {siboAnalysisStatus === 'running' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
                         30-Tage-Analyse
+                        <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showSiboAnalysis ? 'rotate-180' : ''}`} />
                       </button>
                     </div>
                     {bf?.status === 'running' && (
@@ -3228,6 +3239,12 @@ ${trainingDays.filter(d => {
                             </div>
                           </>
                         )}
+                        <button
+                          onClick={() => setShowSiboAnalysis(false)}
+                          className="w-full py-1.5 rounded-lg bg-white/70 border border-slate-200 font-semibold text-slate-600 flex items-center justify-center gap-1 hover:bg-white transition-colors"
+                        >
+                          <ChevronDown className="w-3.5 h-3.5 rotate-180" /> Einklappen
+                        </button>
                       </div>
                     )}
                   </div>
