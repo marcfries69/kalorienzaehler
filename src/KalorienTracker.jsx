@@ -4021,22 +4021,29 @@ ${trainingDays.filter(d => {
                                           <p className="font-medium text-slate-800 text-sm">{c.name}</p>
                                           <p className="text-xs text-slate-400">{c.amount}</p>
                                         </div>
-                                        <div className="flex items-center gap-1.5">
-                                          <SiboBadge score={c.siboScore} reason={c.siboReason} />
-                                          <span className="px-2 py-0.5 rounded-md bg-orange-100 text-orange-700 text-xs font-semibold mono">
-                                            {Math.round(c.kcal)} kcal
-                                          </span>
-                                        </div>
+                                        <span className="px-2 py-0.5 rounded-md bg-orange-100 text-orange-700 text-xs font-semibold mono">
+                                          {Math.round(c.kcal)} kcal
+                                        </span>
                                       </div>
-                                      {c.siboScore >= 1 && c.siboReason && (
-                                        <p className="text-[11px] text-slate-500 mb-1">SIBO: {siboStyle(c.siboScore).label} · {c.siboReason}</p>
-                                      )}
                                       <div className="flex flex-wrap gap-1">
                                         <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-600 text-xs mono">P: {Math.round(c.protein)}g</span>
                                         <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-600 text-xs mono">K: {Math.round(c.carbs)}g</span>
                                         <span className="px-2 py-0.5 rounded bg-purple-50 text-purple-600 text-xs mono">F: {Math.round(c.fat)}g</span>
                                         <span className="px-2 py-0.5 rounded bg-green-50 text-green-600 text-xs mono">Bal: {Math.round(c.fiber)}g</span>
+                                        {c.siboScore >= 1 ? (
+                                          <span
+                                            className={`px-2 py-0.5 rounded text-white text-xs font-bold mono ${siboStyle(c.siboScore).badge}`}
+                                            title={`SIBO: ${siboStyle(c.siboScore).label}${c.siboReason ? ` – ${c.siboReason}` : ''}`}
+                                          >
+                                            SIBO: {c.siboScore}
+                                          </span>
+                                        ) : (
+                                          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-400 text-xs mono" title="Wird beim nächsten Öffnen der App bewertet">SIBO: –</span>
+                                        )}
                                       </div>
+                                      {c.siboScore >= 1 && c.siboReason && (
+                                        <p className="text-[11px] text-slate-500 mt-1">SIBO: {siboStyle(c.siboScore).label} · {c.siboReason}</p>
+                                      )}
                                     </div>
                                   ))}
                                 </div>
