@@ -290,6 +290,53 @@ const loadRules = () => {
   } catch { return withDerivedKcal({ ...DEFAULT_RULES }); }
 };
 
+// ── SIBO-Verträglichkeit (1 = schlecht, 5 = gut verträglich) ─────────────────
+const SIBO_STYLES = {
+  5: { label: 'gut verträglich',      badge: 'bg-emerald-500', soft: 'bg-emerald-50 border-emerald-200 text-emerald-800' },
+  4: { label: 'meist gut verträglich', badge: 'bg-lime-500',   soft: 'bg-lime-50 border-lime-200 text-lime-800' },
+  3: { label: 'mäßig verträglich',    badge: 'bg-amber-500',   soft: 'bg-amber-50 border-amber-200 text-amber-800' },
+  2: { label: 'weniger verträglich',  badge: 'bg-orange-500',  soft: 'bg-orange-50 border-orange-200 text-orange-800' },
+  1: { label: 'schlecht verträglich', badge: 'bg-rose-600',    soft: 'bg-rose-50 border-rose-200 text-rose-800' },
+};
+const siboStyle = (v) => SIBO_STYLES[Math.min(5, Math.max(1, Math.round(v)))];
+const siboFmt = (v) => String(Math.round(v * 10) / 10).replace('.', ',');
+const SIBO_WINDOW_DAYS = 30;
+const SIBO_BATCH = 25; // = MAX_ITEMS in sibo-score.mjs
+
+// Bewertet wird pro Bestandteil; Mahlzeiten ohne Bestandteile tragen den Score selbst.
+const siboItemsOfMeal = (m) => (Array.isArray(m.components) && m.components.length > 0 ? m.components : [m]);
+const isRealMeal = (m) => !m.isAutoCorrection && !m.isExcluded;
+const siboKey = (name, amount) => `${(name || '').trim().toLowerCase()}|${(amount || '').trim().toLowerCase()}`;
+
+// Index über mehrere Lebensmittel: Durchschnitt, aber höchstens einen Punkt über dem
+// schlechtesten – ein einzelnes schlecht verträgliches Lebensmittel kann allein Beschwerden
+// auslösen und darf im Schnitt vieler gut verträglicher nicht untergehen.
+const siboIndexOf = (items) => {
+  const scored = items.filter(i => i.siboScore >= 1);
+  if (scored.length === 0) return null;
+  const avg = scored.reduce((s, i) => s + i.siboScore, 0) / scored.length;
+  const worst = Math.min(...scored.map(i => i.siboScore));
+  return {
+    index: Math.round(Math.min(avg, worst + 1) * 10) / 10,
+    count: scored.length,
+    triggers: scored.filter(i => i.siboScore <= 2).sort((a, b) => a.siboScore - b.siboScore),
+  };
+};
+const siboDayIndex = (meals) => siboIndexOf((meals || []).filter(isRealMeal).flatMap(siboItemsOfMeal));
+
+const SiboBadge = ({ score, reason, prefix = 'SIBO ' }) => {
+  if (!(score >= 1)) return null;
+  const st = siboStyle(score);
+  return (
+    <span
+      className={`px-2 py-0.5 rounded-full text-white text-xs font-bold mono flex-shrink-0 ${st.badge}`}
+      title={`SIBO: ${st.label}${reason ? ` – ${reason}` : ''}`}
+    >
+      {prefix}{siboFmt(score)}
+    </span>
+  );
+};
+
 // ── Mikronährstoff-Tagesziele (DGE-Referenzwerte) ────────────────────────────
 const MICRO_TARGETS = [
   { key: 'calcium',    label: 'Kalzium',     unit: 'mg',  goal: 1000, color: 'sky',     emoji: '🦴' },
@@ -1181,6 +1228,177 @@ const KalorienTracker = () => {
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, []);
+
+  // ── SIBO: rückwirkende Bewertung der letzten 30 Tage ───────────────────────────
+  // Neue Mahlzeiten bringen ihren Score aus der Lebensmittel-Analyse mit. Ältere oder
+  // manuell erfasste Lebensmittel ohne Score werden hier paketweise nachbewertet; gleiche
+  // Lebensmittel (Name + Menge) nur einmal. Geänderte Tage gehen per Sync an andere Geräte.
+  const [siboBackfill, setSiboBackfill] = useState(null); // { status, done, total, failed }
+  const siboBackfillRunning = useRef(false);
+
+  const siboWindowStartKey = () => {
+    const d = new Date(); d.setDate(d.getDate() - (SIBO_WINDOW_DAYS - 1));
+    return toDateKey(d);
+  };
+
+  const applySiboScores = (byKey, startKey) => {
+    let hist, water;
+    try { hist  = JSON.parse(localStorage.getItem('history-data')  || '{}'); } catch { hist  = {}; }
+    try { water = JSON.parse(localStorage.getItem('water-history') || '{}'); } catch { water = {}; }
+    const score = (it) => {
+      const s = byKey[siboKey(it.name, it.amount)];
+      return s && !(it.siboScore >= 1) ? { ...it, ...s } : it;
+    };
+    const changedDays = [];
+    for (const [date, meals] of Object.entries(hist)) {
+      if (date < startKey || !Array.isArray(meals)) continue;
+      let changed = false;
+      const next = meals.map(m => {
+        if (!isRealMeal(m)) return m;
+        const updated = Array.isArray(m.components) && m.components.length > 0
+          ? { ...m, components: m.components.map(score) }
+          : score(m);
+        if (JSON.stringify(updated) !== JSON.stringify(m)) changed = true;
+        return updated;
+      });
+      if (changed) { hist[date] = next; changedDays.push(date); }
+    }
+    if (changedDays.length === 0) return;
+    localStorage.setItem('history-data', JSON.stringify(hist));
+    setHistory(hist);
+    const ts = new Date().toISOString();
+    for (const date of changedDays) {
+      setDayTs(date, ts);
+      syncNutritionDayToSupabase(date, hist[date], water[date] || 0, calorieGoal, ts);
+    }
+  };
+
+  const runSiboBackfill = async () => {
+    if (siboBackfillRunning.current) return;
+    siboBackfillRunning.current = true;
+    try {
+      const startKey = siboWindowStartKey();
+      let hist;
+      try { hist = JSON.parse(localStorage.getItem('history-data') || '{}'); } catch { hist = {}; }
+      const pending = new Map();
+      for (const [date, meals] of Object.entries(hist)) {
+        if (date < startKey || !Array.isArray(meals)) continue;
+        for (const m of meals.filter(isRealMeal)) {
+          for (const it of siboItemsOfMeal(m)) {
+            if (it.siboScore >= 1 || !it.name) continue;
+            pending.set(siboKey(it.name, it.amount), { name: it.name, amount: it.amount || '' });
+          }
+        }
+      }
+      const entries = [...pending.entries()];
+      if (entries.length === 0) return;
+
+      let done = 0, failed = 0;
+      setSiboBackfill({ status: 'running', done, total: entries.length, failed });
+      for (let i = 0; i < entries.length; i += SIBO_BATCH) {
+        const batch = entries.slice(i, i + SIBO_BATCH);
+        try {
+          const res = await fetch('/.netlify/functions/sibo-score', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ items: batch.map(([, v], j) => ({ id: String(j), name: v.name, amount: v.amount })) }),
+          });
+          const json = await res.json();
+          if (!res.ok) throw new Error(json.error || `Status ${res.status}`);
+          const byKey = {};
+          for (const s of json.scores || []) {
+            const entry = batch[Number(s.id)];
+            if (entry && s.score >= 1 && s.score <= 5) byKey[entry[0]] = { siboScore: s.score, siboReason: s.reason };
+          }
+          applySiboScores(byKey, startKey);
+        } catch (e) {
+          failed += batch.length;
+          console.warn('[SIBO] Nachbewertung fehlgeschlagen:', e.message);
+        }
+        done += batch.length;
+        setSiboBackfill({ status: 'running', done, total: entries.length, failed });
+      }
+      setSiboBackfill({ status: failed ? 'error' : 'done', done, total: entries.length, failed });
+    } finally {
+      siboBackfillRunning.current = false;
+    }
+  };
+
+  useEffect(() => {
+    if (!loadingInitial) runSiboBackfill();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadingInitial]);
+
+  // ── SIBO: KI-Analyse der letzten 30 Tage ──────────────────────────────────────
+  const [siboAnalysis, setSiboAnalysis] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('sibo-analysis') || 'null'); } catch { return null; }
+  });
+  const [siboAnalysisStatus, setSiboAnalysisStatus] = useState(null); // null | 'running' | 'error'
+  const [siboAnalysisError, setSiboAnalysisError] = useState(null);
+  const [showSiboAnalysis, setShowSiboAnalysis] = useState(false);
+
+  const startSiboAnalysis = async () => {
+    setSiboAnalysisStatus('running'); setSiboAnalysisError(null); setShowSiboAnalysis(true);
+    try {
+      const startKey = siboWindowStartKey();
+      let hist;
+      try { hist = JSON.parse(localStorage.getItem('history-data') || '{}'); } catch { hist = {}; }
+
+      // Lebensmittel nach Name zusammenfassen; maßgeblich ist die schlechteste Bewertung.
+      const foods = new Map();
+      const days = [];
+      for (const [date, meals] of Object.entries(hist).sort(([a], [b]) => a.localeCompare(b))) {
+        if (date < startKey || !Array.isArray(meals)) continue;
+        const di = siboDayIndex(meals);
+        if (di) days.push({ date, index: di.index });
+        for (const m of meals.filter(isRealMeal)) {
+          for (const it of siboItemsOfMeal(m)) {
+            if (!(it.siboScore >= 1) || !it.name) continue;
+            const key = it.name.trim().toLowerCase();
+            const f = foods.get(key) || { name: it.name.trim(), score: 5, reason: '', occurrences: 0, dates: new Set(), amounts: new Set() };
+            if (it.siboScore < f.score || !f.reason) { f.score = Math.min(f.score, it.siboScore); f.reason = it.siboReason || f.reason; }
+            f.occurrences += 1;
+            f.dates.add(date);
+            if (it.amount && f.amounts.size < 3) f.amounts.add(it.amount);
+            foods.set(key, f);
+          }
+        }
+      }
+      const foodList = [...foods.values()]
+        .map(f => ({ name: f.name, score: f.score, reason: f.reason, occurrences: f.occurrences, days: f.dates.size, amounts: [...f.amounts] }))
+        .sort((a, b) => a.score - b.score || b.occurrences - a.occurrences)
+        .slice(0, 150);
+      if (foodList.length === 0) throw new Error('Noch keine bewerteten Lebensmittel in den letzten 30 Tagen.');
+
+      const jobId = crypto.randomUUID();
+      await sbClient.from('analysis_jobs').insert({
+        id: jobId, user_id: NUTRITION_USER_ID, status: 'pending',
+        created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+      });
+      const trigger = await fetch('/.netlify/functions/sibo-analysis-background', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobId, foods: foodList, days }),
+      });
+      if (!trigger.ok && trigger.status !== 202) throw new Error(`Server-Fehler (${trigger.status})`);
+
+      const started = Date.now();
+      while (Date.now() - started < 5 * 60 * 1000) {
+        await new Promise(r => setTimeout(r, 2500));
+        const { data: job } = await sbClient.from('analysis_jobs').select('status, result, error').eq('id', jobId).single();
+        if (!job || job.status === 'pending' || job.status === 'processing') continue;
+        if (job.status === 'error') throw new Error(job.error || 'Analyse fehlgeschlagen');
+        if (job.status === 'done') {
+          setSiboAnalysis(job.result);
+          localStorage.setItem('sibo-analysis', JSON.stringify(job.result));
+          setSiboAnalysisStatus(null);
+          return;
+        }
+      }
+      throw new Error('Zeitüberschreitung – die Analyse dauert ungewöhnlich lange.');
+    } catch (err) {
+      setSiboAnalysisError(err.message); setSiboAnalysisStatus('error');
+    }
+  };
 
   // ── Body sync ────────────────────────────────────────────────────────────────
   const syncBodyData = async (silent = false) => {
@@ -2916,6 +3134,106 @@ ${trainingDays.filter(d => {
                 );
               })()}
 
+              {/* SIBO-Tagesindex + 30-Tage-Analyse */}
+              {(() => {
+                const si = siboDayIndex(currentMeals);
+                const st = si ? siboStyle(si.index) : null;
+                const bf = siboBackfill;
+                const triggerNames = si ? [...new Set(si.triggers.map(t => t.name))].slice(0, 3) : [];
+                return (
+                  <div className={`mb-3 px-3 py-2 rounded-xl border text-xs ${st ? st.soft : 'bg-slate-50 border-slate-200 text-slate-600'}`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className={`px-2.5 py-1 rounded-lg text-base font-bold mono flex-shrink-0 ${st ? `${st.badge} text-white` : 'bg-slate-200 text-slate-500'}`}>
+                          {si ? siboFmt(si.index) : '–'}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="font-semibold">SIBO-Tagesindex{si ? ` · ${st.label}` : ''}</p>
+                          <p className="opacity-80 leading-snug">
+                            {!si
+                              ? 'Noch keine bewerteten Lebensmittel an diesem Tag.'
+                              : triggerNames.length
+                                ? `Auslöser: ${triggerNames.join(', ')}`
+                                : `${si.count} Lebensmittel bewertet, keine Auslöser`}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => {
+                          if (showSiboAnalysis) setShowSiboAnalysis(false);
+                          else if (siboAnalysis || siboAnalysisStatus) setShowSiboAnalysis(true);
+                          else startSiboAnalysis();
+                        }}
+                        className="flex-shrink-0 px-2.5 py-1.5 rounded-lg bg-white/70 border border-current/20 font-semibold flex items-center gap-1 hover:bg-white transition-colors"
+                      >
+                        {siboAnalysisStatus === 'running' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                        30-Tage-Analyse
+                      </button>
+                    </div>
+                    {bf?.status === 'running' && (
+                      <p className="mt-1.5 opacity-80">Bewerte Lebensmittel der letzten 30 Tage … {bf.done}/{bf.total}</p>
+                    )}
+                    {bf?.status === 'error' && (
+                      <p className="mt-1.5 opacity-80">{bf.failed} Lebensmittel konnten nicht bewertet werden – neuer Versuch beim nächsten Öffnen.</p>
+                    )}
+
+                    {showSiboAnalysis && (
+                      <div className="mt-2 pt-2 border-t border-current/20 text-slate-700 space-y-2">
+                        {siboAnalysisStatus === 'running' && (
+                          <p className="flex items-center gap-1.5"><Loader2 className="w-3.5 h-3.5 animate-spin" /> Analysiere die letzten 30 Tage … (dauert bis zu einer Minute)</p>
+                        )}
+                        {siboAnalysisStatus === 'error' && (
+                          <p className="text-rose-700">Analyse fehlgeschlagen: {siboAnalysisError}</p>
+                        )}
+                        {siboAnalysis && (
+                          <>
+                            <p className="leading-snug">{siboAnalysis.summary}</p>
+                            {siboAnalysis.problemFoods?.length > 0 && (
+                              <div className="space-y-1.5">
+                                <p className="font-semibold text-slate-800">Problematischste Lebensmittel</p>
+                                {siboAnalysis.problemFoods.map((f, i) => (
+                                  <div key={i} className="bg-white rounded-lg border border-slate-200 p-2">
+                                    <div className="flex items-center gap-1.5">
+                                      <SiboBadge score={f.score} prefix="" />
+                                      <span className="font-semibold text-slate-800">{f.name}</span>
+                                      <span className="text-slate-400">· {f.occurrences}× in 30 Tagen</span>
+                                    </div>
+                                    <p className="mt-0.5 text-slate-600 leading-snug">{f.why}</p>
+                                    {f.alternatives?.length > 0 && (
+                                      <p className="mt-0.5 text-emerald-700 leading-snug">Besser: {f.alternatives.join(' · ')}</p>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            {siboAnalysis.tips?.length > 0 && (
+                              <div>
+                                <p className="font-semibold text-slate-800">Tipps</p>
+                                <ul className="list-disc pl-4 space-y-0.5">
+                                  {siboAnalysis.tips.map((t, i) => <li key={i} className="leading-snug">{t}</li>)}
+                                </ul>
+                              </div>
+                            )}
+                            <div className="flex items-center justify-between gap-2 pt-1">
+                              <span className="text-slate-400">
+                                Stand {siboAnalysis.generatedAt ? new Date(siboAnalysis.generatedAt).toLocaleDateString('de-DE') : '–'} · Orientierung, keine ärztliche Beratung
+                              </span>
+                              <button
+                                onClick={startSiboAnalysis}
+                                disabled={siboAnalysisStatus === 'running'}
+                                className="flex-shrink-0 px-2 py-1 rounded-lg bg-white border border-slate-200 font-semibold flex items-center gap-1 disabled:opacity-50"
+                              >
+                                <RefreshCw className="w-3 h-3" /> Neu analysieren
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               {/* Progress bar */}
               <div className="mb-5">
                 <div className="h-3 bg-slate-200 rounded-full overflow-hidden">
@@ -3635,6 +3953,19 @@ ${trainingDays.filter(d => {
                                 <span className="text-xs">❤️</span>{meal.healthScore}/6
                               </span>
                             )}
+                            {(() => {
+                              const ms = siboIndexOf(siboItemsOfMeal(meal));
+                              if (!ms) return null;
+                              const st = siboStyle(ms.index);
+                              return (
+                                <span
+                                  className={`px-3 py-1 rounded-full text-white text-sm font-bold mono ${st.badge}`}
+                                  title={`SIBO: ${st.label}${ms.triggers.length ? ` – Auslöser: ${ms.triggers.map(t => t.name).join(', ')}` : ''}`}
+                                >
+                                  SIBO {siboFmt(ms.index)}
+                                </span>
+                              );
+                            })()}
                             <span className="px-3 py-1 rounded-full bg-blue-100 text-blue-700 text-xs font-medium mono">P: {Math.round(meal.protein)}g</span>
                             <span className="px-3 py-1 rounded-full bg-amber-100 text-amber-700 text-xs font-medium mono" title={`komplex ${Math.round(meal.carbsComplex || 0)}g · einfach ${Math.round(meal.carbsSimple || 0)}g`}>K: {Math.round(meal.carbs)}g</span>
                             <span className="px-3 py-1 rounded-full bg-purple-100 text-purple-700 text-xs font-medium mono flex items-center gap-1" title={`ungesättigt ${Math.round(meal.fatUnsaturated || 0)}g`}>
@@ -3674,6 +4005,11 @@ ${trainingDays.filter(d => {
                               </div>
                             )}
 
+                            {!(meal.components?.length > 0) && meal.siboScore >= 1 && (
+                              <div className={`rounded-xl px-3 py-2 mb-3 border text-xs ${siboStyle(meal.siboScore).soft}`}>
+                                SIBO: {siboStyle(meal.siboScore).label}{meal.siboReason ? ` · ${meal.siboReason}` : ''}
+                              </div>
+                            )}
                             {meal.components?.length > 0 && (
                               <>
                                 <h5 className="text-xs font-semibold text-slate-500 mb-2 uppercase tracking-wide">Bestandteile</h5>
@@ -3685,10 +4021,16 @@ ${trainingDays.filter(d => {
                                           <p className="font-medium text-slate-800 text-sm">{c.name}</p>
                                           <p className="text-xs text-slate-400">{c.amount}</p>
                                         </div>
-                                        <span className="px-2 py-0.5 rounded-md bg-orange-100 text-orange-700 text-xs font-semibold mono">
-                                          {Math.round(c.kcal)} kcal
-                                        </span>
+                                        <div className="flex items-center gap-1.5">
+                                          <SiboBadge score={c.siboScore} reason={c.siboReason} />
+                                          <span className="px-2 py-0.5 rounded-md bg-orange-100 text-orange-700 text-xs font-semibold mono">
+                                            {Math.round(c.kcal)} kcal
+                                          </span>
+                                        </div>
                                       </div>
+                                      {c.siboScore >= 1 && c.siboReason && (
+                                        <p className="text-[11px] text-slate-500 mb-1">SIBO: {siboStyle(c.siboScore).label} · {c.siboReason}</p>
+                                      )}
                                       <div className="flex flex-wrap gap-1">
                                         <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-600 text-xs mono">P: {Math.round(c.protein)}g</span>
                                         <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-600 text-xs mono">K: {Math.round(c.carbs)}g</span>
@@ -6179,7 +6521,10 @@ ${trainingDays.filter(d => {
                     {pendingFoodAnalysis.components.map((c, i) => (
                       <div key={i} className="flex justify-between text-xs bg-slate-50 rounded-lg px-3 py-1.5">
                         <span className="text-slate-700">{c.name}{c.amount ? ` · ${c.amount}` : ''}</span>
-                        <span className="text-slate-500 mono flex-shrink-0 ml-2">{Math.round(c.kcal || 0)} kcal</span>
+                        <span className="flex items-center gap-1.5 flex-shrink-0 ml-2">
+                          <SiboBadge score={c.siboScore} reason={c.siboReason} />
+                          <span className="text-slate-500 mono">{Math.round(c.kcal || 0)} kcal</span>
+                        </span>
                       </div>
                     ))}
                   </div>

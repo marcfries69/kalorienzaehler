@@ -1,5 +1,6 @@
 // Netlify Function – Lebensmittelanalyse via Claude (Anthropic)
 import { claudeText } from './lib/claudeText.mjs';
+import { SIBO_RUBRIC } from './lib/siboRubric.mjs';
 
 export default async (req) => {
   if (req.method !== 'POST') {
@@ -43,6 +44,8 @@ GESUNDHEITS-BEWERTUNG (healthScore 1-6):
 5 = Ungesund (Fast Food, frittiert, viel Zucker/Salz)
 6 = Sehr ungesund (Süßigkeiten, stark verarbeitet, Transfette)
 
+${SIBO_RUBRIC}
+
 Antworte NUR mit diesem JSON – kein Markdown, keine Kommentare:
 {
   "name": "Beschreibender Name der Mahlzeit",
@@ -62,7 +65,9 @@ Antworte NUR mit diesem JSON – kein Markdown, keine Kommentare:
       "fiberInsoluble": Zahl (unlösliche Ballaststoffe in g – Vollkorn/Weizenkleie, Nüsse, die meisten Gemüsesorten, Schalen etc.),
       "caffeine": Zahl (mg, 0 falls kein Koffein enthalten – z.B. Kaffee ~80mg/Tasse, Espresso ~63mg, Schwarztee ~40mg, Grüntee ~25mg, Cola ~30mg/330ml, Energy Drink ~80mg/250ml),
       "fruitG": Zahl (Menge Obst in dieser Komponente in g Frischgewicht, 0 falls kein Obst – Trockenfrüchte mit Faktor 3 auf Frischgewicht hochrechnen, kein Fruchtsaft),
-      "vegetableG": Zahl (Menge Gemüse/Salat in dieser Komponente in g, 0 falls kein Gemüse – Hülsenfrüchte zählen mit, Kartoffeln NICHT da stärkehaltige Beilage)
+      "vegetableG": Zahl (Menge Gemüse/Salat in dieser Komponente in g, 0 falls kein Gemüse – Hülsenfrüchte zählen mit, Kartoffeln NICHT da stärkehaltige Beilage),
+      "siboScore": 1-5 (SIBO-Verträglichkeit dieses Bestandteils in dieser Menge, siehe Skala oben),
+      "siboReason": "Hauptgrund, max. 6 Wörter"
     }
   ],
   "micronutrients": {

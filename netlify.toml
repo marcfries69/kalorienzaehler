@@ -24,6 +24,9 @@
 [functions."sync-training"]
   timeout = 26
 
+[functions."sibo-score"]
+  timeout = 26
+
 [functions."validate-rules"]
   timeout = 26
 
