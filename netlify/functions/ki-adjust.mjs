@@ -31,6 +31,7 @@ export default async (req) => {
       userProfile      = {},
       rules            = {},
       weightMonitor    = null,
+      energyAvailability = null,
     } = await req.json();
 
     // Konfigurierbare Regeln (Frontend-Einstellungen), mit robusten Defaults
@@ -137,9 +138,12 @@ export default async (req) => {
     const muscleLoss       = monitorReady ? weightMonitor.status === 'lean_loss'
                                           : muscleTrend !== null && muscleTrend < -0.3;
     const muscleLossLong   = !monitorReady && muscleTrend3 !== null && muscleTrend3 < -0.5;
-    const redSRisk = monitorReady
+    // Niedrige Energieverfügbarkeit (Aufnahme − Sport pro kg Magermasse) ist ein eigenes
+    // RED-S-Signal – auch wenn das Gewicht (noch) nicht schnell sinkt.
+    const lowEnergyAvailability = energyAvailability?.status === 'low';
+    const redSRisk = lowEnergyAvailability || (monitorReady
       ? !!weightMonitor.redSRisk
-      : (muscleLoss || muscleLossLong) && (rapidWeightLoss || highTrainingLoad);
+      : (muscleLoss || muscleLossLong) && (rapidWeightLoss || highTrainingLoad));
     const fmtKg = (v) => (v == null ? '–' : `${v >= 0 ? '+' : ''}${v.toFixed(2)} kg/Woche`);
 
     // ── 6. Konfigurierbare Kalorie- und Makro-Vorgaben (aus Regel-Einstellungen) ──
@@ -196,6 +200,11 @@ ${monitorReady
   ? `- Gewicht ${fmtKg(weightMonitor.kgWeek)} (${weightMonitor.pctWeek.toFixed(2)} %/Woche), Fett ${fmtKg(weightMonitor.fatKgWeek)}, Magermasse ${fmtKg(weightMonitor.leanKgWeek)}
 - Status: ${weightMonitor.status} – ${weightMonitor.message}`
   : `- ${weightMonitor?.message ?? 'Keine Monitor-Daten'}`}
+
+## ENERGIEVERFÜGBARKEIT (letzte 7 vollständig erfasste Tage)
+- ${energyAvailability?.message ?? 'Keine Daten'}
+${energyAvailability?.days?.length ? '- Tageswerte (kcal/kg Magermasse): ' + energyAvailability.days.map(d => `${d.date.slice(5)} ${d.ea.toFixed(1)}`).join(', ') : ''}
+- Unter 30 kcal/kg Magermasse gilt als niedrige Energieverfügbarkeit (RED-S-Risiko, Leistungseinbußen). Bei mehreren Tagen darunter: klar warnen und mehr Energie an Trainingstagen empfehlen, vor allem Kohlenhydrate rund ums Training.
 
 ## MAKRO-ZIELE
 - Makros Ruhetag/Gehen:   Protein ${macroRest.protein}g | Carbs ${macroRest.carbs}g | Fett ${macroRest.fat}g

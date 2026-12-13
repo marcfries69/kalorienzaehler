@@ -244,6 +244,53 @@ const computeWeightMonitor = (bodyMeasurements, referenceDeficit, todayKey) => {
   };
 };
 
+// ── Energieverfügbarkeit (RED-S) ──────────────────────────────────────────────
+// Kalorien, die nach dem Training für den Körper übrig bleiben, pro kg Magermasse:
+// (Aufnahme − Sportkalorien) / Magermasse. Unter ~30 kcal/kg leiden Leistung, Erholung und
+// Hormonhaushalt. Ausgewertet werden die letzten 7 vollständigen Tage; Tage unter 1500 kcal
+// gelten als unvollständig erfasst und würden den Wert fälschlich drücken.
+const EA_WINDOW_DAYS = 7;
+const EA_MIN_DAYS    = 4;
+const EA_LOW         = 30;  // kcal/kg Magermasse
+const EA_WARN_DAYS   = 3;  // so viele Tage unter EA_LOW im Fenster → Warnung
+const EA_MIN_INTAKE  = 1500;
+
+const computeEnergyAvailability = (history, trainingDays, bodyMeasurements, todayKey) => {
+  const ffmValues = [...bodyMeasurements]
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .map(m => m.fatFreeMassKg || (m.weight && m.fatPct != null ? m.weight * (1 - m.fatPct / 100) : null))
+    .filter(v => v > 0)
+    .slice(-5);
+  if (ffmValues.length === 0) return { status: 'insufficient', message: 'Keine Körperfett-Messung für die Magermasse vorhanden.' };
+  const ffm = ffmValues.reduce((a, v) => a + v, 0) / ffmValues.length;
+
+  const sportByDate = {};
+  trainingDays.forEach(t => { sportByDate[t.date] = t.totalCalories || 0; });
+  const days = [];
+  for (let i = 1; i <= EA_WINDOW_DAYS; i++) {
+    const d = new Date(todayKey + 'T12:00:00'); d.setDate(d.getDate() - i);
+    const key = toDateKey(d);
+    const meals = (history[key] || []).filter(m => !m.isAutoCorrection && !m.isExcluded);
+    const intake = meals.reduce((s, m) => s + (m.kcal || 0), 0);
+    if (intake < EA_MIN_INTAKE) continue;
+    const sport = sportByDate[key] || 0;
+    days.push({ date: key, intake: Math.round(intake), sport: Math.round(sport), ea: (intake - sport) / ffm });
+  }
+  if (days.length < EA_MIN_DAYS) {
+    return { status: 'insufficient', ffm, days, message: `Zu wenige vollständig erfasste Tage (${days.length} von ${EA_WINDOW_DAYS}, mind. ${EA_MIN_DAYS}).` };
+  }
+  const avg = days.reduce((s, d) => s + d.ea, 0) / days.length;
+  const lowDays = days.filter(d => d.ea < EA_LOW).length;
+  const low = lowDays >= EA_WARN_DAYS;
+  const fmt = (v) => v.toFixed(1).replace('.', ',');
+  return {
+    status: low ? 'low' : 'ok', ffm, days, avg, lowDays, redSRisk: low,
+    message: low
+      ? `Energieverfügbarkeit an ${lowDays} von ${days.length} Tagen unter ${EA_LOW} kcal/kg Magermasse (Ø ${fmt(avg)}) – RED-S-Risiko. An Trainingstagen 200–300 kcal mehr, vor allem Kohlenhydrate rund ums Training.`
+      : `Energieverfügbarkeit Ø ${fmt(avg)} kcal/kg Magermasse (Ziel ≥ ${EA_LOW})${lowDays ? `, ${lowDays} von ${days.length} Tagen darunter` : ''}.`,
+  };
+};
+
 const loadRules = () => {
   try {
     const saved = JSON.parse(localStorage.getItem(RULES_STORAGE_KEY) || 'null');
@@ -515,6 +562,9 @@ const KalorienTracker = () => {
   const weightMonitor = useMemo(
     () => computeWeightMonitor(bodyMeasurements, rules.referenceDeficit, todayKey),
     [bodyMeasurements, rules.referenceDeficit, todayKey]);
+  const energyAvailability = useMemo(
+    () => computeEnergyAvailability(history, trainingDays, bodyMeasurements, todayKey),
+    [history, trainingDays, bodyMeasurements, todayKey]);
 
   const saveRules = (next) => {
     const derived = withDerivedKcal(next);
@@ -1561,6 +1611,7 @@ const KalorienTracker = () => {
           },
           rules,
           weightMonitor: computeWeightMonitor(freshBodyMeasurements, rules.referenceDeficit, toDateKey(new Date())),
+          energyAvailability: computeEnergyAvailability(freshHistory, freshTrainingDays, freshBodyMeasurements, toDateKey(new Date())),
         }),
       });
       const json = await res.json();
@@ -3118,7 +3169,9 @@ ${trainingDays.filter(d => {
               {/* Gewichts-Monitor */}
               {(() => {
                 const wm = weightMonitor;
-                const style = {
+                const ea = energyAvailability;
+                const redS = wm.redSRisk || ea.redSRisk;
+                const style = ea.redSRisk ? 'bg-rose-50 border-rose-200 text-rose-800' : {
                   on_track:     'bg-emerald-50 border-emerald-200 text-emerald-800',
                   stalled:      'bg-amber-50 border-amber-200 text-amber-800',
                   gaining:      'bg-orange-50 border-orange-200 text-orange-800',
@@ -3131,7 +3184,7 @@ ${trainingDays.filter(d => {
                   <div className={`mb-3 px-3 py-2 rounded-xl border text-xs ${style}`}>
                     <p className="font-semibold flex items-center gap-1.5">
                       <Scale className="w-3.5 h-3.5 flex-shrink-0" />
-                      Gewichts-Monitor (4 Wochen){wm.redSRisk ? ' · RED-S-Warnung' : ''}
+                      Gewichts-Monitor (4 Wochen){redS ? ' · RED-S-Warnung' : ''}
                     </p>
                     <p className="mt-0.5 leading-snug">{wm.message}</p>
                     {wm.status !== 'insufficient' && (
@@ -3140,6 +3193,26 @@ ${trainingDays.filter(d => {
                         {wm.fatKgWeek != null && ` · Fett ${kg(wm.fatKgWeek)}, Magermasse ${kg(wm.leanKgWeek)} kg/Woche`}
                       </p>
                     )}
+                    <div className="mt-2 pt-2 border-t border-current/20">
+                      <p className="font-semibold">Energieverfügbarkeit (7 Tage)</p>
+                      <p className="mt-0.5 leading-snug">{ea.message}</p>
+                      {ea.days?.length > 0 && ea.status !== 'insufficient' && (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {[...ea.days].reverse().map(d => (
+                            <span
+                              key={d.date}
+                              className={`px-1.5 py-0.5 rounded mono text-[10px] ${d.ea < EA_LOW ? 'bg-rose-100 text-rose-700' : 'bg-white/70 text-slate-600'}`}
+                              title={`${d.intake} kcal gegessen − ${d.sport} kcal Sport`}
+                            >
+                              {d.date.slice(8)}.{d.date.slice(5, 7)}. {Math.round(d.ea)}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {ea.ffm && (
+                        <p className="mt-0.5 opacity-75">(Aufnahme − Sport) ÷ Magermasse {ea.ffm.toFixed(1).replace('.', ',')} kg · Sportkalorien enthalten den Grundumsatz während des Trainings, der Wert ist eher vorsichtig</p>
+                      )}
+                    </div>
                   </div>
                 );
               })()}
