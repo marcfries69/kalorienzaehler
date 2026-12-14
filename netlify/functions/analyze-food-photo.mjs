@@ -94,7 +94,7 @@ Mikronährstoff-Einheiten: calcium/iron/magnesium/zinc/vitaminC/potassium in mg,
       },
       body: JSON.stringify({
         model: 'claude-sonnet-5-5', thinking: { type: 'between_tools' }, fallbacks: 'default',
-        max_tokens: 1500,
+        max_tokens: 4000,
         messages: [{
           role: 'user',
           content: [
