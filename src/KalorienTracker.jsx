@@ -146,8 +146,10 @@ const DEFAULT_RULES = {
   kcalMinDaily:     1800, // = kcalRestBase (Tagesziel-Untergrenze)
   stravaDeflation:  25,  // % Abzug auf Strava-Kalorien ohne kJ-Wert (Überschätzungskorrektur)
   macroRest:  { protein: 150, carbs: 150, fat: 66 }, // Ruhetag/Gehen
-  macroTrain: { protein: 150, carbs: 200, fat: 85 }, // Laufen/Kraft
-  macroCycle: { protein: 150, carbs: 300, fat: 85 }, // Zone2 ≥90min / VO2max-Rad
+  macroTrain: { protein: 150, carbs: 200, fat: 85 }, // Krafttraining (ohne Cardio)
+  macroCardio:     { protein: 150, carbs: 250, fat: 85 }, // Cardio-Tag (Laufen/Rad, ≤60min)
+  macroCardioLong: { protein: 150, carbs: 350, fat: 85 }, // Cardio-Einheit >60min
+  macroCycle: { protein: 150, carbs: 300, fat: 85 }, // VO2max-Rad (unabhängig von Dauer)
   fiberGoal: 40,          // Ballaststoffe gesamt/Tag
   fiberSolubleGoal: 10,   // davon mindestens löslich (cholesterinsenkend)
   satFatGoal: 17,         // Gesättigte Fettsäuren – feste Tagesgrenze in g (LDL-Ziel)
@@ -332,6 +334,8 @@ const loadRules = () => {
       ...saved,
       macroRest:  { ...DEFAULT_RULES.macroRest,  ...(saved.macroRest  || {}) },
       macroTrain: { ...DEFAULT_RULES.macroTrain, ...(saved.macroTrain || {}) },
+      macroCardio:     { ...DEFAULT_RULES.macroCardio,     ...(saved.macroCardio     || {}) },
+      macroCardioLong: { ...DEFAULT_RULES.macroCardioLong, ...(saved.macroCardioLong || {}) },
       macroCycle: { ...DEFAULT_RULES.macroCycle, ...(saved.macroCycle || {}) },
     });
   } catch { return withDerivedKcal({ ...DEFAULT_RULES }); }
@@ -1820,10 +1824,11 @@ const KalorienTracker = () => {
 
   // ── Computed macro goals in grams ────────────────────────────────────────────
   // Carb-Ziele nach Aktivitätstyp:
-  //   Ruhetag / nur Gehen              → 150g
-  //   Laufen oder Krafttraining        → 200g
-  //   Radfahren ≥ 90 min (Zone 2)      → 300g
-  //   Radfahren mit VO2max-Training    → 300g (unabhängig von Dauer)
+  //   Ruhetag / nur Gehen                      → 150g
+  //   Krafttraining (ohne Cardio)              → 200g
+  //   Cardio-Tag (Laufen/Rad), Einheit ≤60min  → 250g
+  //   Cardio-Einheit > 60min                   → 350g
+  //   Radfahren mit VO2max-Training            → 300g (unabhängig von Dauer, eigene Stufe)
   // Protein: 170g immer
   const todayTrainingEntry = trainingDays.find(d => d.date === todayKey);
   const todayActivities    = todayTrainingEntry?.activities || [];
@@ -1831,13 +1836,19 @@ const KalorienTracker = () => {
   const todayHasRun        = todayActivities.some(a => (a.type||'').toLowerCase().includes('run'));
   const isRideActivity     = a => { const t = (a.type||'').toLowerCase(); return t.includes('ride') || t.includes('cycling') || t.includes('virtual'); };
   const isVo2maxRide       = a => isRideActivity(a) && /vo2|intervall|interval|hiit/i.test(a.name||'');
-  const todayLongRide      = todayActivities.some(a => isRideActivity(a) && (a.minutes||0) >= 90);
+  const todayHasRide       = todayActivities.some(isRideActivity);
   const todayVo2maxRide    = todayActivities.some(isVo2maxRide);
-  const todayIsTrainingDay = todayHasStrength || todayHasRun || todayLongRide || todayVo2maxRide;
+  const todayHasCardio     = todayHasRun || todayHasRide;
+  const todayCardioOver60  = todayActivities.some(a =>
+    (isRideActivity(a) || (a.type||'').toLowerCase().includes('run')) && !isVo2maxRide(a) && (a.minutes||0) > 60
+  );
+  const todayIsTrainingDay = todayHasStrength || todayHasCardio;
 
   const macroGoalGrams = (() => {
-    const tier = (todayLongRide || todayVo2maxRide) ? rules.macroCycle
-      : (todayHasRun || todayHasStrength) ? rules.macroTrain
+    const tier = todayVo2maxRide ? rules.macroCycle
+      : todayCardioOver60 ? rules.macroCardioLong
+      : todayHasCardio ? rules.macroCardio
+      : todayHasStrength ? rules.macroTrain
       : rules.macroRest;
     return { protein: tier.protein, carbs: tier.carbs, fat: tier.fat, fiber: rules.fiberGoal };
   })();
@@ -2782,8 +2793,11 @@ const KalorienTracker = () => {
     // Makroziele
     const macroLine = kiResult?.macroGoalsRestDay
       ? `Ruhetag: ${capDailyGoal(kiResult.kcalGoalRestDay)} kcal (immer ${rules.kcalMinDaily}) | P ${kiResult.macroGoalsRestDay.proteinG}g | C ${kiResult.macroGoalsRestDay.carbsG}g | F ${kiResult.macroGoalsRestDay.fatG}g
-Trainingstag: ${kiResult.kcalGoalRestDay} kcal Basis + volle (−${rules.stravaDeflation}% korrigierte) Strava-kcal (Ziel min. ${rules.kcalMinDaily} kcal, keine Obergrenze) | P ${rules.macroTrain.protein}g | C ${rules.macroTrain.carbs}g | F ${rules.macroTrain.fat}g
-Zone2/VO2max-Rad: | C ${rules.macroCycle.carbs}g | F ${rules.macroCycle.fat}g`
+Trainingstag (Basis): ${kiResult.kcalGoalRestDay} kcal Basis + volle (−${rules.stravaDeflation}% korrigierte) Strava-kcal (Ziel min. ${rules.kcalMinDaily} kcal, keine Obergrenze)
+Krafttraining (ohne Cardio): P ${rules.macroTrain.protein}g | C ${rules.macroTrain.carbs}g | F ${rules.macroTrain.fat}g
+Cardio-Tag (Laufen/Rad, ≤60min): C ${rules.macroCardio.carbs}g | F ${rules.macroCardio.fat}g
+Cardio-Einheit >60min: C ${rules.macroCardioLong.carbs}g | F ${rules.macroCardioLong.fat}g
+VO2max-Rad (unabhängig von Dauer): C ${rules.macroCycle.carbs}g | F ${rules.macroCycle.fat}g`
       : `Kalorienziel: ${calorieGoal} kcal`;
 
     const header = mode === 'training'
@@ -3375,7 +3389,10 @@ ${trainingDays.filter(d => {
                 const fiberSolubleUnder = totals.fiberSoluble < rules.fiberSolubleGoal;
                 const cards = [
                   { label: 'Protein',       value: totals.protein, goal: macroGoalGrams.protein, bar: 'bg-blue-500',   from: 'from-blue-50',   to: 'to-blue-100',   border: 'border-blue-200',   color: 'text-blue-600',   num: 'text-blue-900',   barBg: 'bg-blue-200'   },
-                  { label: 'Kohlenhydrate', value: totals.carbs,   goal: macroGoalGrams.carbs,   bar: 'bg-amber-500',  from: 'from-amber-50',  to: 'to-amber-100',  border: 'border-amber-200',  color: 'text-amber-600',  num: 'text-amber-900',  barBg: 'bg-amber-200',  sub: `${Math.round(totals.carbsComplex)}g komplex · ${Math.round(totals.carbsSimple)}g einfach` },
+                  { label: 'Kohlenhydrate', value: totals.carbs,   goal: macroGoalGrams.carbs,   bar: 'bg-amber-500',  from: 'from-amber-50',  to: 'to-amber-100',  border: 'border-amber-200',  color: 'text-amber-600',  num: 'text-amber-900',  barBg: 'bg-amber-200',  sub: `${Math.round(totals.carbsComplex)}g komplex · ${Math.round(totals.carbsSimple)}g einfach`,
+                    // Cardio-Tag (Laufen/Rad): auffälliger Warnhinweis, solange das (gegenüber
+                    // Ruhe-/Krafttagen erhöhte) Carb-Ziel noch nicht erreicht ist.
+                    warnIfUnmet: todayHasCardio },
                   // Ungesättigte Fette: ersetzt die frühere generische "Fett"-Karte. Ziel = Fett-Ziel
                   // minus Gesättigt-Grenze, also der Fett-Anteil, der übrig bleibt, wenn man sowohl
                   // das Fett-Ziel erreicht als auch unter der Gesättigt-Grenze bleibt.
@@ -3411,22 +3428,27 @@ ${trainingDays.filter(d => {
                       // Erreichen/Überschreiten wie bei den übrigen Makros – Logik daher umgekehrt.
                       const reached = s.isCeiling ? s.value <= s.goal : s.value >= s.goal;
                       const remaining = Math.round(s.goal - s.value);
+                      // Cardio-Tag mit noch nicht erreichtem (erhöhtem) Carb-Ziel: eigenes,
+                      // auffälliges Rot statt der normalen Amber-Darstellung.
+                      const alert = s.warnIfUnmet && !reached;
                       return (
-                        <div key={s.label} className={`stat-card bg-gradient-to-br ${s.from} ${s.to} rounded-xl p-4 border ${s.border}`}>
+                        <div key={s.label} className={`stat-card bg-gradient-to-br ${alert ? 'from-red-50 to-red-100' : `${s.from} ${s.to}`} rounded-xl p-4 border ${alert ? 'border-red-400 ring-2 ring-red-300' : s.border}`}>
                           <div className="flex items-center justify-between mb-1">
-                            <p className={`${s.color} text-xs font-semibold uppercase tracking-wide`}>{s.label}</p>
+                            <p className={`${alert ? 'text-red-700' : s.color} text-xs font-semibold uppercase tracking-wide flex items-center gap-1`}>
+                              {alert && <span>⚠️</span>}{s.label}
+                            </p>
                             {reached
                               ? <span className="text-xs text-green-600 font-bold">✓</span>
                               : s.isCeiling
                                 ? <span className="text-xs text-rose-600 font-bold">+{Math.abs(remaining)}g über</span>
-                                : <span className={`text-xs ${s.color} opacity-70`}>-{remaining}g</span>
+                                : <span className={`text-xs ${alert ? 'text-red-600 font-bold' : `${s.color} opacity-70`}`}>-{remaining}g</span>
                             }
                           </div>
-                          <p className={`text-2xl font-bold ${s.num} mono`}>{Math.round(s.value)}g</p>
-                          <p className={`text-xs ${s.color} opacity-60 mb-2`}>{s.isCeiling ? 'Grenze' : 'Ziel'}: {s.goal}g{s.sub ? ` · ${s.sub}` : ''}</p>
-                          <div className={`h-1.5 ${s.barBg} rounded-full overflow-hidden`}>
+                          <p className={`text-2xl font-bold ${alert ? 'text-red-900' : s.num} mono`}>{Math.round(s.value)}g</p>
+                          <p className={`text-xs ${alert ? 'text-red-600' : `${s.color} opacity-60`} mb-2`}>{s.isCeiling ? 'Grenze' : 'Ziel'}: {s.goal}g{s.sub ? ` · ${s.sub}` : ''}{alert ? ' · Cardio-Tag!' : ''}</p>
+                          <div className={`h-1.5 ${alert ? 'bg-red-200' : s.barBg} rounded-full overflow-hidden`}>
                             <div
-                              className={`h-full rounded-full transition-all duration-500 ${reached ? 'bg-green-500' : s.bar}`}
+                              className={`h-full rounded-full transition-all duration-500 ${reached ? 'bg-green-500' : alert ? 'bg-red-500' : s.bar}`}
                               style={{ width: `${pct}%` }}
                             />
                           </div>
@@ -6917,8 +6939,10 @@ ${trainingDays.filter(d => {
                 <h3 className="text-sm font-bold text-slate-700 mb-3">Makroziele (g/Tag)</h3>
                 {[
                   { key: 'macroRest',  label: 'Ruhetag/Gehen' },
-                  { key: 'macroTrain', label: 'Laufen/Kraft' },
-                  { key: 'macroCycle', label: 'Zone2 ≥90min / VO2max-Rad' },
+                  { key: 'macroTrain', label: 'Krafttraining (ohne Cardio)' },
+                  { key: 'macroCardio',     label: 'Cardio-Tag (Laufen/Rad, ≤60min)' },
+                  { key: 'macroCardioLong', label: 'Cardio-Einheit >60min' },
+                  { key: 'macroCycle', label: 'VO2max-Rad (unabhängig von Dauer)' },
                 ].map(group => (
                   <div key={group.key} className="mb-3">
                     <p className="text-xs font-medium text-slate-500 mb-1">{group.label}</p>
