@@ -257,14 +257,22 @@ const EA_LOW         = 30;  // kcal/kg Magermasse
 const EA_WARN_DAYS   = 3;  // so viele Tage unter EA_LOW im Fenster → Warnung
 const EA_MIN_INTAKE  = 1500;
 
-const computeEnergyAvailability = (history, trainingDays, bodyMeasurements, todayKey) => {
+// Magermasse (FFM) aus den letzten 5 Körperfett-Messungen – direkt erfasst (fatFreeMassKg)
+// oder aus Gewicht × (1 − KFA) abgeleitet. Gemittelt, damit eine einzelne Messabweichung
+// die Energieverfügbarkeit nicht verzerrt.
+const computeFfm = (bodyMeasurements) => {
   const ffmValues = [...bodyMeasurements]
     .sort((a, b) => a.date.localeCompare(b.date))
     .map(m => m.fatFreeMassKg || (m.weight && m.fatPct != null ? m.weight * (1 - m.fatPct / 100) : null))
     .filter(v => v > 0)
     .slice(-5);
-  if (ffmValues.length === 0) return { status: 'insufficient', message: 'Keine Körperfett-Messung für die Magermasse vorhanden.' };
-  const ffm = ffmValues.reduce((a, v) => a + v, 0) / ffmValues.length;
+  if (ffmValues.length === 0) return null;
+  return ffmValues.reduce((a, v) => a + v, 0) / ffmValues.length;
+};
+
+const computeEnergyAvailability = (history, trainingDays, bodyMeasurements, todayKey) => {
+  const ffm = computeFfm(bodyMeasurements);
+  if (ffm == null) return { status: 'insufficient', message: 'Keine Körperfett-Messung für die Magermasse vorhanden.' };
 
   const sportByDate = {};
   trainingDays.forEach(t => { sportByDate[t.date] = t.totalCalories || 0; });
@@ -3109,6 +3117,29 @@ ${trainingDays.filter(d => {
                   </div>
                 </div>
               </div>
+
+              {/* Energieverfügbarkeit: (Aufnahme − Sport) ÷ Magermasse, Ziel ≥30 kcal/kg */}
+              {(() => {
+                const ffm = computeFfm(bodyMeasurements);
+                if (ffm == null) return null;
+                const dayBurn    = dayStrava?.totalCalories || 0;
+                const eaNow      = (totals.kcal - dayBurn) / ffm;
+                const reached    = eaNow >= EA_LOW;
+                const kcalNeeded = Math.max(0, Math.ceil(EA_LOW * ffm - (totals.kcal - dayBurn)));
+                const fmt1 = (v) => v.toFixed(1).replace('.', ',');
+                return (
+                  <div className={`flex items-center gap-2 mb-3 px-3 py-2 rounded-xl border text-xs ${
+                    reached ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-amber-50 border-amber-200 text-amber-700'
+                  }`}>
+                    <span className="font-bold">{reached ? '✓' : '⏳'}</span>
+                    <span className="leading-tight">
+                      {reached
+                        ? `Energieverfügbarkeit erreicht · ${fmt1(eaNow)} kcal/kg Magermasse (Ziel ≥${EA_LOW})`
+                        : `Noch ${kcalNeeded} kcal bis ${EA_LOW} kcal/kg Magermasse (aktuell ${fmt1(eaNow)})`}
+                    </span>
+                  </div>
+                );
+              })()}
 
               {/* Auto-adjustment info strip */}
               {(() => {
