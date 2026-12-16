@@ -3118,25 +3118,34 @@ ${trainingDays.filter(d => {
                 </div>
               </div>
 
-              {/* Energieverfügbarkeit: (Aufnahme − Sport) ÷ Magermasse, Ziel ≥30 kcal/kg */}
+              {/* Energieverfügbarkeit: (Aufnahme − Sport) ÷ Magermasse, eigener Kasten mit Ampel
+                  <26 rot (Risiko), 26–30 gelb (knapp), ≥30 grün (Ziel erreicht) */}
               {(() => {
                 const ffm = computeFfm(bodyMeasurements);
                 if (ffm == null) return null;
+                const EA_MID     = 26; // unterhalb: akutes RED-S-Risiko statt nur "knapp"
                 const dayBurn    = dayStrava?.totalCalories || 0;
                 const eaNow      = (totals.kcal - dayBurn) / ffm;
-                const reached    = eaNow >= EA_LOW;
-                const kcalNeeded = Math.max(0, Math.ceil(EA_LOW * ffm - (totals.kcal - dayBurn)));
+                const tier       = eaNow < EA_MID ? 'red' : eaNow < EA_LOW ? 'yellow' : 'green';
+                const kcalToGoal = Math.max(0, Math.ceil(EA_LOW * ffm - (totals.kcal - dayBurn)));
                 const fmt1 = (v) => v.toFixed(1).replace('.', ',');
+                const styles = {
+                  red:    { box: 'bg-red-50 border-red-300',       text: 'text-red-700',     num: 'text-red-900' },
+                  yellow: { box: 'bg-amber-50 border-amber-300',   text: 'text-amber-700',   num: 'text-amber-900' },
+                  green:  { box: 'bg-emerald-50 border-emerald-300', text: 'text-emerald-700', num: 'text-emerald-900' },
+                }[tier];
                 return (
-                  <div className={`flex items-center gap-2 mb-3 px-3 py-2 rounded-xl border text-xs ${
-                    reached ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-amber-50 border-amber-200 text-amber-700'
-                  }`}>
-                    <span className="font-bold">{reached ? '✓' : '⏳'}</span>
-                    <span className="leading-tight">
-                      {reached
-                        ? `Energieverfügbarkeit erreicht · ${fmt1(eaNow)} kcal/kg Magermasse (Ziel ≥${EA_LOW})`
-                        : `Noch ${kcalNeeded} kcal bis ${EA_LOW} kcal/kg Magermasse (aktuell ${fmt1(eaNow)})`}
-                    </span>
+                  <div className={`flex items-center justify-between gap-3 mb-3 px-4 py-3 rounded-xl border-2 ${styles.box}`}>
+                    <div>
+                      <p className={`text-[10px] font-semibold uppercase tracking-wide ${styles.text}`}>Energieverfügbarkeit</p>
+                      <p className={`text-2xl font-bold mono ${styles.num}`}>{fmt1(eaNow)} <span className="text-sm font-medium">kcal/kg</span></p>
+                      <p className={`text-[10px] ${styles.text} opacity-80`}>Magermasse {fmt1(ffm)} kg · &lt;{EA_MID} Risiko · {EA_MID}–{EA_LOW} knapp · ≥{EA_LOW} Ziel</p>
+                    </div>
+                    <div className="text-right whitespace-nowrap">
+                      {tier === 'green'
+                        ? <span className={`text-xs font-bold ${styles.text}`}>✓ Ziel erreicht</span>
+                        : <span className={`text-xs font-bold ${styles.text}`}>noch {kcalToGoal} kcal</span>}
+                    </div>
                   </div>
                 );
               })()}
